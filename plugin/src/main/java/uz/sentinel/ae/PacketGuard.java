@@ -172,12 +172,14 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
         Object state = Nms.call(packet, "getBlockState", "blockState");
         if (pos == null || state == null) return packet;
         long key = Nms.blockKey(pos);
+        view.unsealAround(key);
         if (nms.isStorage(nms.stateId(state))) {
             if (view.isRevealed(key)) return packet;
             view.hide(key);
             view.fresh.add(new long[]{key});
             return null; // the client keeps what it has; the main thread reveals it once it is in sight
         }
+        if (view.standIns.remove(key)) return packet; // our own rehide: the block is still there and still hidden
         view.unhide(key);
         return packet;
     }
@@ -199,6 +201,7 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
         for (int i = 0; i < ps.length && i < ss.length; i++) {
             short s = ps[i];
             keys[i] = Nms.key(sx + ((s >>> 8) & 15), sy + (s & 15), sz + ((s >>> 4) & 15));
+            view.unsealAround(keys[i]);
             storage[i] = nms.isStorage(nms.stateId(ss[i]));
             if (storage[i] && !view.isRevealed(keys[i])) drop = true;
         }

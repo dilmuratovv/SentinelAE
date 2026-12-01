@@ -19,6 +19,17 @@ final class ViewState {
     final Map<Long, Set<Long>> hidden = new ConcurrentHashMap<>();
     /** Storage blocks the client has really (revealed after line of sight); updates for them pass. */
     final Map<Long, Set<Long>> revealed = new ConcurrentHashMap<>();
+    /**
+     * Hidden blocks with every face covered (by an opaque block or another chest): nothing can see them until a block
+     * next to them changes, so scans skip them. The network thread unseals them when it passes a block change next to
+     * them or a chunk next to theirs (the client is told about every change it could ever see).
+     */
+    final Map<Long, Set<Long>> sealed = new ConcurrentHashMap<>();
+    /**
+     * Positions the main thread is hiding again with a stand-in block change of its own: the packet filter must not
+     * read that stand-in (air or stone) as "no storage block here any more" and forget the block.
+     */
+    final Set<Long> standIns = ConcurrentHashMap.newKeySet();
     /** Newly hidden positions for the main thread to check (chunk sends, block updates). */
     final ConcurrentLinkedQueue<long[]> fresh = new ConcurrentLinkedQueue<>();
     /** Blocks whose update was held back with a hidden one in the same packet: the main thread sends them. */
@@ -30,7 +41,18 @@ final class ViewState {
     /** Main thread only: when each revealed storage block was last in sight (for hiding it again). */
     final Map<Long, Long> lastSeen = new java.util.HashMap<>();
 
+    /** Main thread only: where the last scan of hidden / revealed blocks stopped (see StorageGuard#scan). */
+    int scanCursor, rehideCursor;
+    /** Main thread only: the chunk the player was in at the last scan (a new one starts the scan nearest again). */
+    long scanChunk = Long.MIN_VALUE;
+
     ViewState(UUID id) { this.id = id; }
+
+    /**
+     * Hidden blocks that are not sealed: the only ones a scan has to look at. Kept in step with {@link #hidden} and
+     * {@link #sealed} under this object's lock (the network thread hides and unseals, the main thread seals).
+     */
+    final Map<Long, Set<Long>> open = new ConcurrentHashMap<>();
 
     static long chunkOf(long key) { return Nms.chunkKey(Nms.keyX(key) >> 4, Nms.keyZ(key) >> 4); }
 
@@ -44,25 +66,82 @@ final class ViewState {
         return s != null && s.contains(key);
     }
 
-    void hide(long key) {
-        hidden.computeIfAbsent(chunkOf(key), k -> ConcurrentHashMap.newKeySet()).add(key);
-        Set<Long> r = revealed.get(chunkOf(key));
-        if (r != null) r.remove(key);
+    private static void add(Map<Long, Set<Long>> m, long key) {
+        m.computeIfAbsent(chunkOf(key), k -> ConcurrentHashMap.newKeySet()).add(key);
     }
 
-    void unhide(long key) {
-        Set<Long> s = hidden.get(chunkOf(key));
-        if (s != null) s.remove(key);
+    private static boolean remove(Map<Long, Set<Long>> m, long key) {
+        Set<Long> s = m.get(chunkOf(key));
+        return s != null && s.remove(key);
     }
 
-    void markRevealed(long key) {
+    synchronized void hide(long key) {
+        add(hidden, key);
+        remove(revealed, key);
+        remove(sealed, key);
+        add(open, key);
+    }
+
+    synchronized void unhide(long key) {
+        remove(hidden, key);
+        remove(open, key);
+        remove(sealed, key);
+    }
+
+    synchronized void markRevealed(long key) {
         unhide(key);
-        revealed.computeIfAbsent(chunkOf(key), k -> ConcurrentHashMap.newKeySet()).add(key);
+        add(revealed, key);
     }
 
-    void dropChunk(long chunk) { hidden.remove(chunk); revealed.remove(chunk); }
+    boolean isSealed(long key) {
+        Set<Long> s = sealed.get(chunkOf(key));
+        return s != null && s.contains(key);
+    }
 
-    void clear() { hidden.clear(); revealed.clear(); fresh.clear(); resend.clear(); lastSeen.clear(); }
+    /** Every face of this hidden block is covered: scans skip it until a block next to it changes. */
+    synchronized void seal(long key) {
+        if (!isHidden(key)) return;
+        add(sealed, key);
+        remove(open, key);
+    }
+
+    /** A block changed at {@code key}: it and its six neighbours may be in sight again. */
+    void unsealAround(long key) {
+        if (sealed.isEmpty()) return;
+        int x = Nms.keyX(key), y = Nms.keyY(key), z = Nms.keyZ(key);
+        synchronized (this) {
+            unseal(key);
+            unseal(Nms.key(x - 1, y, z)); unseal(Nms.key(x + 1, y, z));
+            unseal(Nms.key(x, y - 1, z)); unseal(Nms.key(x, y + 1, z));
+            unseal(Nms.key(x, y, z - 1)); unseal(Nms.key(x, y, z + 1));
+        }
+    }
+
+    private void unseal(long key) {
+        if (remove(sealed, key) && isHidden(key)) add(open, key);
+    }
+
+    /** A chunk was (re)sent: what is sealed in it and along the edges of the chunks around it is judged again. */
+    synchronized void dropChunk(long chunk) {
+        hidden.remove(chunk); revealed.remove(chunk); sealed.remove(chunk); open.remove(chunk);
+        if (sealed.isEmpty()) return;
+        int cx = (int) (chunk >> 32), cz = (int) chunk;
+        // only the blocks of the neighbouring chunks that touch this one can have changed neighbours
+        unsealEdge(Nms.chunkKey(cx - 1, cz), 0, 15);  // west neighbour: its east column (x = 15)
+        unsealEdge(Nms.chunkKey(cx + 1, cz), 0, 0);   // east neighbour: its west column (x = 0)
+        unsealEdge(Nms.chunkKey(cx, cz - 1), 1, 15);  // north neighbour: its south row (z = 15)
+        unsealEdge(Nms.chunkKey(cx, cz + 1), 1, 0);   // south neighbour: its north row (z = 0)
+    }
+
+    private void unsealEdge(long chunk, int axis, int local) {
+        Set<Long> s = sealed.get(chunk);
+        if (s == null) return;
+        for (Long k : s.toArray(new Long[0])) {
+            if (((axis == 0 ? Nms.keyX(k) : Nms.keyZ(k)) & 15) == local) unseal(k);
+        }
+    }
+
+    synchronized void clear() { scanCursor = 0; rehideCursor = 0; hidden.clear(); revealed.clear(); sealed.clear(); open.clear(); standIns.clear(); fresh.clear(); resend.clear(); lastSeen.clear(); }
 
     boolean concealedId(int entityId) {
         for (int i : concealedIds) if (i == entityId) return true;

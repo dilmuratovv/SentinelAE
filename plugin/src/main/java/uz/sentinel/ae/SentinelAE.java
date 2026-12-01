@@ -116,6 +116,9 @@ public final class SentinelAE extends JavaPlugin implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void blockBreak(org.bukkit.event.block.BlockBreakEvent event) { if (guard != null) guard.broken(event.getBlock(), event.getPlayer()); }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void blockPlace(org.bukkit.event.block.BlockPlaceEvent event) { if (guard != null) guard.placed(event.getBlockPlaced(), event.getPlayer()); }
+
     /** Clicks on a hidden storage block that is not in sight are probes: refused (see StorageGuard#refuseProbe). */
     @EventHandler(priority = EventPriority.LOWEST)
     public void interact(org.bukkit.event.player.PlayerInteractEvent event) {

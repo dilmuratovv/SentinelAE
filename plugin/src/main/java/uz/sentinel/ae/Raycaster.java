@@ -16,6 +16,19 @@ public final class Raycaster {
 
     /** True when no occluding voxel lies on the segment from (sx,sy,sz) to (ex,ey,ez). */
     public static boolean clear(double sx, double sy, double sz, double ex, double ey, double ez, Occluder occluder) {
+        return clear(sx, sy, sz, ex, ey, ez, occluder, false);
+    }
+
+    /**
+     * Same, walking from a target point back to the viewer's eyes: the start voxel (next to the target, known to be
+     * open) and the end voxel (the viewer's head) are both skipped. Visibility is symmetric, and a buried target meets
+     * its first occluding block after a step or two instead of after the whole distance.
+     */
+    public static boolean clearToEye(double px, double py, double pz, double ex, double ey, double ez, Occluder occluder) {
+        return clear(px, py, pz, ex, ey, ez, occluder, true);
+    }
+
+    private static boolean clear(double sx, double sy, double sz, double ex, double ey, double ez, Occluder occluder, boolean skipEnd) {
         int x = floor(sx), y = floor(sy), z = floor(sz);
         final int tx = floor(ex), ty = floor(ey), tz = floor(ez);
         final double dx = ex - sx, dy = ey - sy, dz = ez - sz;
@@ -34,6 +47,7 @@ public final class Raycaster {
                 else { z += stepZ; tMaxZ += tDeltaZ; }
             } else if (tMaxY < tMaxZ) { y += stepY; tMaxY += tDeltaY; }
             else { z += stepZ; tMaxZ += tDeltaZ; }
+            if (skipEnd && x == tx && y == ty && z == tz) return true;
             if (occluder.occludes(x, y, z)) return false;
         }
         return true;

@@ -87,4 +87,26 @@ class RaycasterTest {
         }
         return true;
     }
+
+    @Test void towardTheEyesGivesTheSameAnswer() {
+        Blocks wall = new Blocks().wall(5, -3, 3, 78, 85);
+        Blocks open = new Blocks().wall(5, -3, 3, 78, 85);
+        open.solid.remove(Blocks.key(0, 81, 5));
+        assertFalse(Raycaster.clearToEye(0.5, 80.9, 10.5, 0.5, 81.6, 0.5, wall));
+        assertTrue(Raycaster.clearToEye(0.5, 81.4, 10.5, 0.5, 81.6, 0.5, open));
+        assertTrue(Raycaster.clearToEye(0.5, 80.9, 10.5, 0.5, 81.6, 0.5, new Blocks()));
+    }
+
+    @Test void viewerHeadAndTargetCellAreNotTested() {
+        Blocks b = new Blocks().add(0, 81, 0).add(0, 80, 10);
+        assertTrue(Raycaster.clearToEye(0.5, 80.9, 10.5, 0.5, 81.6, 0.5, b));
+    }
+
+    @Test void buriedTargetStopsAtOnce() {
+        // a target point under a thick roof, viewer 40 blocks away: the walk from the target ends at the roof
+        Blocks roof = new Blocks();
+        for (int x = -50; x <= 50; x++) for (int z = -50; z <= 50; z++) roof.add(x, 11, z);
+        assertFalse(Raycaster.clearToEye(0.5, 10.5, 0.5, 30.5, 20.6, 25.5, roof));
+        assertTrue(roof.lookups <= 3, "lookups " + roof.lookups);
+    }
 }

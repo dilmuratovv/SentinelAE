@@ -212,6 +212,27 @@ def main():
         check('control: break animation of a visible player delivered',
               any(e.get('ev') == 'break-anim' and e.get('id') == target_id for e in ev), '')
         check('wall removed: player and entities appear', target_id in [e.get('id') for e in spawns] and len(kinds) >= 4, str(kinds))
+        # Placing a chest: the placer's client draws it at once. The server's own block update must reach it before the
+        # placement is acknowledged, or the client rolls its prediction back to air and the chest vanishes until AE
+        # reveals it again (the "placed chest blinks" bug of AE 2.1.2 and older).
+        for c in ('tp Viewer 30.5 -60 0.5 0 0', 'fill 26 -60 -2 36 -55 8 air', 'clear Viewer',
+                  'item replace entity Viewer hotbar.0 with chest 8'):
+            server.send(c)
+        server.pump(seconds=3)
+        mark = len(viewer.log)
+        viewer.send('place 30 -61 3 1'); server.pump(seconds=2)
+        ev = events(viewer, mark)
+        at = lambda e: (e.get('x'), e.get('y'), e.get('z')) == (30, -60, 3)
+        order = [e for e in ev if (e.get('ev') == 'block' and at(e)) or e.get('ev') in ('ack', 'placed', 'place-error')]
+        fb = next((i for i, e in enumerate(order) if e.get('ev') == 'block'), None)
+        ak = next((i for i, e in enumerate(order) if e.get('ev') == 'ack'), None)
+        check('placed chest: its block update reaches the placer before the placement is acknowledged',
+              fb is not None and ak is not None and fb < ak and order[fb].get('block') == 'chest', str(order[:6]))
+        server.pump(seconds=12)
+        ev = events(viewer, mark)
+        later = [e.get('block') for e in ev if e.get('ev') == 'block' and at(e)]
+        check('placed chest stays a chest for the placer (never sent as air)',
+              query(30, -60, 3) == 'chest' and all(b == 'chest' for b in later), str(later))
         server.send('sae status'); server.pump(seconds=1)
         st = [l for l in server.log if 'storage ESP' in l]
         print((st[-1].strip() if st else 'no status')[:400])

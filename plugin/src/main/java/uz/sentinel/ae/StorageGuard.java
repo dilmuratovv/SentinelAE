@@ -36,7 +36,7 @@ final class StorageGuard {
     final Map<Long, Integer> breakers = new ConcurrentHashMap<>();
     private final Map<Long, Long> breakerExpiry = new HashMap<>();
     private long tick;
-    private long reveals, rehides, probes, injected, failedInjections, rays;
+    private long reveals, rehides, probes, injected, failedInjections, rays, sealedCount;
 
     StorageGuard(Plugin plugin, Nms nms, Settings settings, java.util.function.Supplier<boolean[]> occluding) {
         this.plugin = plugin; this.nms = nms; this.settings = settings; this.occluding = occluding;
@@ -122,6 +122,20 @@ final class StorageGuard {
         return true;
     }
 
+    /**
+     * A player placed a storage block: it is in plain sight of them by definition. Their client has already drawn
+     * it; the server's block update (and the acknowledgement that follows) must not be held back, or the client rolls
+     * the prediction back to air and the chest vanishes until the next scan puts it back.
+     */
+    void placed(Block b, Player placer) {
+        if (!settings.storageEsp() || !settings.storageBlocks().contains(b.getType())) return;
+        ViewState v = views.get(placer.getUniqueId());
+        if (v == null || v.bypass) return;
+        long key = Nms.key(b.getX(), b.getY(), b.getZ());
+        v.markRevealed(key);
+        v.lastSeen.put(key, tick);
+    }
+
     void broken(Block b, Player breaker) {
         long key = Nms.key(b.getX(), b.getY(), b.getZ());
         breakers.put(key, breaker.getEntityId());
@@ -146,7 +160,11 @@ final class StorageGuard {
         }
         Settings s = settings;
         long budget = System.nanoTime() + s.storageMicrosPerTick() * 1000L;
-        for (Player p : Bukkit.getOnlinePlayers()) {
+        // the budget is shared: start from a different player every tick so the same ones do not always use it up
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        int n = online.size(), first = n == 0 ? 0 : (int) (now % n);
+        for (int i = 0; i < n; i++) {
+            Player p = online.get((first + i) % n);
             ViewState v = views.get(p.getUniqueId());
             if (v == null) continue;
             if ((now + p.getEntityId()) % 20 == 0) refresh(p, v);
@@ -169,31 +187,68 @@ final class StorageGuard {
         // Revealed blocks that have been out of sight for a while go back to hidden: an ESP that does not keep its
         // own record (most do not) loses them again. Not within 16 blocks, where the player may turn back any moment.
         long rehide = settings.storageRehideTicks();
-        if (rehide > 0) {
-            for (Map.Entry<Long, Set<Long>> e : v.revealed.entrySet()) {
+        if (rehide > 0 && !v.revealed.isEmpty()) {
+            // at most half of what is left, from where the last scan stopped, so a big base cannot starve the rest
+            long rehideBudget = System.nanoTime() + Math.max(0, budget - System.nanoTime()) / 2;
+            List<Long> all = new ArrayList<>();
+            for (Set<Long> set : v.revealed.values()) all.addAll(set);
+            int size = all.size(), start = size == 0 ? 0 : v.rehideCursor % size, done = 0;
+            for (; done < size; done++) {
+                if (System.nanoTime() > rehideBudget) break;
+                long k = all.get((start + done) % size);
+                int x = Nms.keyX(k), y = Nms.keyY(k), z = Nms.keyZ(k);
+                if (visible(p, x, y, z)) { v.lastSeen.put(k, tick); continue; }
+                long seen = v.lastSeen.computeIfAbsent(k, kk -> tick);
+                double dx = x + 0.5 - eye.getX(), dy = y + 0.5 - eye.getY(), dz = z + 0.5 - eye.getZ();
+                if (tick - seen >= rehide && dx * dx + dy * dy + dz * dz > 256) rehideBlock(p, v, k);
+            }
+            v.rehideCursor = size == 0 ? 0 : (start + done) % size;
+        }
+        // Hidden blocks near the player, resuming where the last scan ran out of budget (the list always starts from
+        // the same place, so blocks late in it would never be looked at on a big base).
+        int start = v.scanCursor, index = 0;
+        long here = ((long) pcx << 32) | (pcz & 0xFFFFFFFFL);
+        if (here != v.scanChunk) { v.scanChunk = here; start = 0; }
+        List<Map.Entry<Long, Set<Long>>> near = nearestFirst(v.open, pcx, pcz, reach);
+        for (int pass = 0; pass < 2; pass++) {
+            index = 0;
+            for (Map.Entry<Long, Set<Long>> e : near) {
                 for (Long k : e.getValue().toArray(new Long[0])) {
-                    if (System.nanoTime() > budget) return;
-                    int x = Nms.keyX(k), y = Nms.keyY(k), z = Nms.keyZ(k);
-                    if (visible(p, x, y, z)) { v.lastSeen.put(k, tick); continue; }
-                    long seen = v.lastSeen.computeIfAbsent(k, kk -> tick);
-                    double dx = x + 0.5 - eye.getX(), dy = y + 0.5 - eye.getY(), dz = z + 0.5 - eye.getZ();
-                    if (tick - seen >= rehide && dx * dx + dy * dy + dz * dz > 256) rehideBlock(p, v, k);
+                    boolean early = index++ < start;
+                    if (pass == 0 ? early : !early) continue;
+                    if (v.isSealed(k)) continue;
+                    if (System.nanoTime() > budget) { v.scanCursor = index - 1; return; }
+                    consider(p, v, k);
                 }
             }
+            if (start == 0) break;
         }
-        for (Map.Entry<Long, Set<Long>> e : v.hidden.entrySet()) {
+        v.scanCursor = 0;
+    }
+
+    /**
+     * The chunks within reach, nearest to the player first: what the player can see is usually close, so it is looked
+     * at first when the budget is short (the order is stable while the player stays in the same chunk).
+     */
+    static List<Map.Entry<Long, Set<Long>>> nearestFirst(Map<Long, Set<Long>> byChunk, int pcx, int pcz, int reach) {
+        List<Map.Entry<Long, Set<Long>>> out = new ArrayList<>();
+        for (Map.Entry<Long, Set<Long>> e : byChunk.entrySet()) {
             long ck = e.getKey();
             int cx = (int) (ck >> 32), cz = (int) ck;
-            if (Math.abs(cx - pcx) > reach || Math.abs(cz - pcz) > reach) continue;
-            for (Long k : e.getValue().toArray(new Long[0])) {
-                if (System.nanoTime() > budget) return;
-                consider(p, v, k);
-            }
+            if (Math.abs(cx - pcx) <= reach && Math.abs(cz - pcz) <= reach && !e.getValue().isEmpty()) out.add(e);
         }
+        out.sort(java.util.Comparator.<Map.Entry<Long, Set<Long>>>comparingInt(e -> {
+            long ck = e.getKey();
+            int dx = (int) (ck >> 32) - pcx, dz = (int) ck - pcz;
+            return dx * dx + dz * dz;
+        }).thenComparingLong(Map.Entry::getKey));
+        return out;
     }
 
     private void consider(Player p, ViewState v, long key) {
-        if (visible(p, Nms.keyX(key), Nms.keyY(key), Nms.keyZ(key))) { sendReal(p, key, true); v.lastSeen.put(key, tick); }
+        int s = sight(p, Nms.keyX(key), Nms.keyY(key), Nms.keyZ(key));
+        if (s > 0) { sendReal(p, key, true); v.lastSeen.put(key, tick); }
+        else if (s < 0) { v.seal(key); sealedCount++; }
     }
 
     /** Sends the stand-in block again (air, or stone for full blocks) and marks the block hidden. */
@@ -205,6 +260,7 @@ final class StorageGuard {
         v.lastSeen.remove(key);
         if (!settings.storageBlocks().contains(b.getType())) { v.unhide(key); return; }
         v.hide(key);
+        v.standIns.add(key);
         rehides++;
         p.sendBlockChange(b.getLocation(), (b.getType().isOccluding() ? org.bukkit.Material.STONE : org.bukkit.Material.AIR).createBlockData());
         if (settings.debug()) plugin.getLogger().info("[debug] storage rehide " + b.getType() + " " + x + "," + y + "," + z + " for " + p.getName());
@@ -240,31 +296,59 @@ final class StorageGuard {
      * Line of sight from the player's eyes to an exposed face of the block (a point just outside each face that
      * points at the player, five points per face), within the reveal distance.
      */
-    boolean visible(Player p, int bx, int by, int bz) {
+    /**
+     * Blocks that cover the face of a storage block next to them although light passes them: other chests and shulker
+     * boxes. The face of a chest in the middle of a row cannot be seen through its neighbours, so it is not tested
+     * (in a big storage room most hidden faces are of this kind).
+     */
+    private static final java.util.Set<org.bukkit.Material> COVERS = coverSet();
+
+    private static java.util.Set<org.bukkit.Material> coverSet() {
+        java.util.Set<org.bukkit.Material> s = java.util.EnumSet.of(org.bukkit.Material.CHEST, org.bukkit.Material.TRAPPED_CHEST,
+                org.bukkit.Material.ENDER_CHEST);
+        for (org.bukkit.Material m : org.bukkit.Material.values()) {
+            if (!m.isLegacy() && m.name().endsWith("SHULKER_BOX")) s.add(m);
+        }
+        return s;
+    }
+
+    boolean visible(Player p, int bx, int by, int bz) { return sight(p, bx, by, bz) > 0; }
+
+    /** 1: in sight; 0: not in sight now; -1: every face covered (cannot be seen until a neighbour changes). */
+    int sight(Player p, int bx, int by, int bz) {
+        // which faces are open at all: a block with none open is sealed, wherever the player is (checked first, so
+        // blocks far away get sealed too and are never looked at again until something next to them changes)
+        World world = p.getWorld();
+        WorldOccluder occ = new WorldOccluder(world, occluding.get());
+        int open = 0;
+        for (int face = 0; face < 6; face++) {
+            int nx = face == 0 ? -1 : face == 1 ? 1 : 0, ny = face == 2 ? -1 : face == 3 ? 1 : 0, nz = face == 4 ? -1 : face == 5 ? 1 : 0;
+            if (occ.occludes(bx + nx, by + ny, bz + nz)) continue;                             // face covered
+            if (COVERS.contains(world.getType(bx + nx, by + ny, bz + nz))) continue;           // behind the next chest
+            open |= 1 << face;
+        }
+        if (open == 0) return -1;
         Location eye = p.getEyeLocation();
         double ex = eye.getX(), ey = eye.getY(), ez = eye.getZ();
         double cx = bx + 0.5, cy = by + 0.5, cz = bz + 0.5;
         double d2 = (cx - ex) * (cx - ex) + (cy - ey) * (cy - ey) + (cz - ez) * (cz - ez);
         double max = settings.storageRevealDistance();
-        if (d2 > max * max) return false;
-        if (d2 < 4) return true; // inside the block's reach box
-        WorldOccluder occ = new WorldOccluder(p.getWorld(), occluding.get());
+        if (d2 > max * max) return 0;
+        if (d2 < 4) return 1; // inside the block's reach box
         for (int face = 0; face < 6; face++) {
+            if ((open & (1 << face)) == 0) continue;
             int nx = face == 0 ? -1 : face == 1 ? 1 : 0, ny = face == 2 ? -1 : face == 3 ? 1 : 0, nz = face == 4 ? -1 : face == 5 ? 1 : 0;
             double fx = cx + nx * 0.55, fy = cy + ny * 0.55, fz = cz + nz * 0.55;
-            if ((ex - fx) * nx + (ey - fy) * ny + (ez - fz) * nz <= 0) continue;       // face points away
-            if (occ.occludes(bx + nx, by + ny, bz + nz)) continue;                      // face covered
+            if ((ex - fx) * nx + (ey - fy) * ny + (ez - fz) * nz <= 0) continue;              // face points away
             for (int k = 0; k < 5; k++) {
                 double u = k == 1 ? -0.35 : k == 2 ? 0.35 : 0, w = k == 3 ? -0.35 : k == 4 ? 0.35 : 0;
-                double px = fx + (nx == 0 ? u : 0), py = fy + (ny == 0 ? (nx != 0 ? u : w) : 0), pz = fz + (nz == 0 ? w : 0);
-                if (nx != 0) { py = fy + u; pz = fz + w; }
-                if (ny != 0) { px = fx + u; pz = fz + w; }
-                if (nz != 0) { px = fx + u; py = fy + w; }
+                double px = fx, py = fy, pz = fz;
+                if (nx != 0) { py += u; pz += w; } else if (ny != 0) { px += u; pz += w; } else { px += u; py += w; }
                 rays++;
-                if (Raycaster.clear(ex, ey, ez, px, py, pz, occ)) return true;
+                if (Raycaster.clearToEye(px, py, pz, ex, ey, ez, occ)) return 1;
             }
         }
-        return false;
+        return 0;
     }
 
     String status() {
@@ -279,6 +363,6 @@ final class StorageGuard {
                 + hidden + ", revealed=" + revealed + ", reveals=" + reveals + ", rehides=" + rehides + ", probes refused=" + probes + ", chunks rewritten=" + rewritten
                 + ", chunks unreadable/ambiguous/rejected=" + ChunkFilter.UNPARSED.sum() + "/" + ChunkFilter.AMBIGUOUS.sum() + "/" + ChunkFilter.REJECTED.sum()
                 + ", packets dropped=" + dropped + ", connections=" + injected + (failedInjections > 0 ? ", injection failures=" + failedInjections : "")
-                + ", rays=" + rays;
+                + ", rays=" + rays + ", sealed=" + sealedCount;
     }
 }
