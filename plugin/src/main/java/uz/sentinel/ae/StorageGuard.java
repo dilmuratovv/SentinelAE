@@ -324,7 +324,10 @@ final class StorageGuard {
         for (int face = 0; face < 6; face++) {
             int nx = face == 0 ? -1 : face == 1 ? 1 : 0, ny = face == 2 ? -1 : face == 3 ? 1 : 0, nz = face == 4 ? -1 : face == 5 ? 1 : 0;
             if (occ.occludes(bx + nx, by + ny, bz + nz)) continue;                             // face covered
-            if (COVERS.contains(world.getType(bx + nx, by + ny, bz + nz))) continue;           // behind the next chest
+            // behind the next chest; a neighbour in an unloaded chunk is not read (getType would load it synchronously)
+            // and counts as open, like the occluder treats it
+            if (world.isChunkLoaded((bx + nx) >> 4, (bz + nz) >> 4)
+                    && COVERS.contains(world.getType(bx + nx, by + ny, bz + nz))) continue;
             open |= 1 << face;
         }
         if (open == 0) return -1;
