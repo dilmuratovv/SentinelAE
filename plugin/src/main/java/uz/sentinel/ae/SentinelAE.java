@@ -33,6 +33,7 @@ public final class SentinelAE extends JavaPlugin implements Listener {
 
     @Override public void onEnable() {
         saveDefaultConfig();
+        ConfigUpdate.run(this, java.util.Set.of());
         ChunkFilter.expect(getServer().getMinecraftVersion());
         PacketGuard.warn = getLogger()::warning;
         Settings settings = load();
