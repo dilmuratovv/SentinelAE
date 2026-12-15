@@ -1,5 +1,7 @@
 package uz.sentinel.ae;
 
+import uz.sentinel.common.nms.Reflect;
+
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -54,7 +56,7 @@ final class ViewState {
      */
     final Map<Long, Set<Long>> open = new ConcurrentHashMap<>();
 
-    static long chunkOf(long key) { return Nms.chunkKey(Nms.keyX(key) >> 4, Nms.keyZ(key) >> 4); }
+    static long chunkOf(long key) { return Reflect.chunkKey(Reflect.keyX(key) >> 4, Reflect.keyZ(key) >> 4); }
 
     boolean isHidden(long key) {
         Set<Long> s = hidden.get(chunkOf(key));
@@ -108,12 +110,12 @@ final class ViewState {
     /** A block changed at {@code key}: it and its six neighbours may be in sight again. */
     void unsealAround(long key) {
         if (sealed.isEmpty()) return;
-        int x = Nms.keyX(key), y = Nms.keyY(key), z = Nms.keyZ(key);
+        int x = Reflect.keyX(key), y = Reflect.keyY(key), z = Reflect.keyZ(key);
         synchronized (this) {
             unseal(key);
-            unseal(Nms.key(x - 1, y, z)); unseal(Nms.key(x + 1, y, z));
-            unseal(Nms.key(x, y - 1, z)); unseal(Nms.key(x, y + 1, z));
-            unseal(Nms.key(x, y, z - 1)); unseal(Nms.key(x, y, z + 1));
+            unseal(Reflect.key(x - 1, y, z)); unseal(Reflect.key(x + 1, y, z));
+            unseal(Reflect.key(x, y - 1, z)); unseal(Reflect.key(x, y + 1, z));
+            unseal(Reflect.key(x, y, z - 1)); unseal(Reflect.key(x, y, z + 1));
         }
     }
 
@@ -127,17 +129,17 @@ final class ViewState {
         if (sealed.isEmpty()) return;
         int cx = (int) (chunk >> 32), cz = (int) chunk;
         // only the blocks of the neighbouring chunks that touch this one can have changed neighbours
-        unsealEdge(Nms.chunkKey(cx - 1, cz), 0, 15);  // west neighbour: its east column (x = 15)
-        unsealEdge(Nms.chunkKey(cx + 1, cz), 0, 0);   // east neighbour: its west column (x = 0)
-        unsealEdge(Nms.chunkKey(cx, cz - 1), 1, 15);  // north neighbour: its south row (z = 15)
-        unsealEdge(Nms.chunkKey(cx, cz + 1), 1, 0);   // south neighbour: its north row (z = 0)
+        unsealEdge(Reflect.chunkKey(cx - 1, cz), 0, 15);  // west neighbour: its east column (x = 15)
+        unsealEdge(Reflect.chunkKey(cx + 1, cz), 0, 0);   // east neighbour: its west column (x = 0)
+        unsealEdge(Reflect.chunkKey(cx, cz - 1), 1, 15);  // north neighbour: its south row (z = 15)
+        unsealEdge(Reflect.chunkKey(cx, cz + 1), 1, 0);   // south neighbour: its north row (z = 0)
     }
 
     private void unsealEdge(long chunk, int axis, int local) {
         Set<Long> s = sealed.get(chunk);
         if (s == null) return;
         for (Long k : s.toArray(new Long[0])) {
-            if (((axis == 0 ? Nms.keyX(k) : Nms.keyZ(k)) & 15) == local) unseal(k);
+            if (((axis == 0 ? Reflect.keyX(k) : Reflect.keyZ(k)) & 15) == local) unseal(k);
         }
     }
 
@@ -162,7 +164,7 @@ final class ViewState {
     boolean nearHidden(double x, double y, double z) {
         int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
         for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
-            if (isHidden(Nms.key(bx + dx, by + dy, bz + dz))) return true;
+            if (isHidden(Reflect.key(bx + dx, by + dy, bz + dz))) return true;
         }
         return false;
     }

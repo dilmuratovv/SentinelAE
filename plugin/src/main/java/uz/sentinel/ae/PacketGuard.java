@@ -1,5 +1,9 @@
 package uz.sentinel.ae;
 
+import uz.sentinel.common.chunk.ChunkFilter;
+import uz.sentinel.common.chunk.ChunkPackets;
+import uz.sentinel.common.nms.Reflect;
+
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -45,7 +49,7 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
         String name = msg.getClass().getSimpleName();
         switch (name) {
             case "ClientboundBundlePacket": {
-                Object subs = Nms.call(msg, "subPackets");
+                Object subs = Reflect.call(msg, "subPackets");
                 if (!(subs instanceof Iterable<?> it)) return msg;
                 List<Object> kept = new ArrayList<>();
                 boolean changed = false;
@@ -61,8 +65,8 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
             case "ClientboundSectionBlocksUpdatePacket": return settings.storageEsp() ? sectionUpdate(msg) : msg;
             case "ClientboundBlockEventPacket":
             case "ClientboundBlockEntityDataPacket": {
-                Object pos = Nms.call(msg, "getPos", "pos");
-                return pos != null && view.isHidden(Nms.blockKey(pos)) ? null : msg;
+                Object pos = Reflect.call(msg, "getPos", "pos");
+                return pos != null && view.isHidden(Reflect.blockKey(pos)) ? null : msg;
             }
             case "ClientboundSoundPacket": {
                 double[] p = position(msg, true);
@@ -71,7 +75,7 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
                 return settings.storageEsp() && view.nearHidden(p[0], p[1], p[2]) ? null : msg;
             }
             case "ClientboundSoundEntityPacket": {
-                int id = Nms.i(msg, "getId", "id");
+                int id = Reflect.i(msg, "getId", "id");
                 return settings.hideSounds() && view.concealedId(id) ? null : msg;
             }
             case "ClientboundLevelParticlesPacket": {
@@ -80,13 +84,13 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
                 return p != null && view.nearConcealed(p[0], p[1], p[2]) ? null : msg;
             }
             case "ClientboundBlockDestructionPacket": {
-                int id = Nms.i(msg, "getId", "id");
+                int id = Reflect.i(msg, "getId", "id");
                 return settings.hideSounds() && view.concealedId(id) ? null : msg;
             }
             case "ClientboundLevelEventPacket": {
-                Object pos = Nms.call(msg, "getPos", "pos");
+                Object pos = Reflect.call(msg, "getPos", "pos");
                 if (pos == null) return msg;
-                long key = Nms.blockKey(pos);
+                long key = Reflect.blockKey(pos);
                 if (settings.storageEsp() && view.isHidden(key)) return null;
                 Integer breaker = breakers.get(key); // block broken by a concealed player: its particles and sound
                 return settings.hideSounds() && breaker != null && view.concealedId(breaker) ? null : msg;
@@ -96,7 +100,7 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
     }
 
     private static double[] position(Object msg, boolean fixedPoint) {
-        Object x = Nms.call(msg, "getX", "x"), y = Nms.call(msg, "getY", "y"), z = Nms.call(msg, "getZ", "z");
+        Object x = Reflect.call(msg, "getX", "x"), y = Reflect.call(msg, "getY", "y"), z = Reflect.call(msg, "getZ", "z");
         if (!(x instanceof Number nx) || !(y instanceof Number ny) || !(z instanceof Number nz)) return null;
         // the sound packet stores 1/8 blocks as ints; its class getters return blocks, a record accessor the raw int
         double f = fixedPoint && x instanceof Integer ? 8.0 : 1.0;
@@ -105,12 +109,12 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
 
     /** Returns the packet to send: the original, or this player's copy with storage blocks hidden. */
     private Object chunk(Object packet) {
-        Object data = Nms.call(packet, "getChunkData", "chunkData");
-        int cx = Nms.i(packet, "getX", "x"), cz = Nms.i(packet, "getZ", "z");
+        Object data = Reflect.call(packet, "getChunkData", "chunkData");
+        int cx = Reflect.i(packet, "getX", "x"), cz = Reflect.i(packet, "getZ", "z");
         if (data == null || cx == Integer.MIN_VALUE) return packet;
-        Object raw = Nms.get(data, "buffer");
+        Object raw = Reflect.get(data, "buffer");
         if (!(raw instanceof byte[] buf)) return packet;
-        long chunk = Nms.chunkKey(cx, cz);
+        long chunk = Reflect.chunkKey(cx, cz);
         view.dropChunk(chunk); // a resend replaces everything the client knew about this chunk
         long before = ChunkFilter.UNPARSED.sum() + ChunkFilter.AMBIGUOUS.sum() + ChunkFilter.REJECTED.sum();
         ChunkFilter.Result r = ChunkFilter.hide(buf, nms::replacement);
@@ -132,11 +136,11 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
         long[] keys = new long[r.hidden().length];
         for (int i = 0; i < keys.length; i++) {
             int h = r.hidden()[i], section = h >>> 12, local = h & 0xFFF;
-            keys[i] = Nms.key((cx << 4) + (local & 15), minY + (section << 4) + (local >>> 8), (cz << 4) + ((local >>> 4) & 15));
+            keys[i] = Reflect.key((cx << 4) + (local & 15), minY + (section << 4) + (local >>> 8), (cz << 4) + ((local >>> 4) & 15));
             view.hide(keys[i]);
         }
         // The block entity list would name every chest: this player's copy leaves out the entries of hidden blocks.
-        Object list = Nms.get(data, "blockEntitiesData");
+        Object list = Reflect.get(data, "blockEntitiesData");
         List<Object> kept = null;
         if (list instanceof List<?> l) {
             kept = new ArrayList<>(l.size());
@@ -161,17 +165,17 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
     }
 
     private boolean hiddenEntity(Object info, int cx, int cz) {
-        Object xz = Nms.get(info, "packedXZ"), y = Nms.get(info, "y");
+        Object xz = Reflect.get(info, "packedXZ"), y = Reflect.get(info, "y");
         if (!(xz instanceof Integer p) || !(y instanceof Integer yy)) return false;
         int lx = (p >> 4) & 15, lz = p & 15;
-        return view.isHidden(Nms.key((cx << 4) + lx, yy, (cz << 4) + lz));
+        return view.isHidden(Reflect.key((cx << 4) + lx, yy, (cz << 4) + lz));
     }
 
     private Object blockUpdate(Object packet) {
-        Object pos = Nms.call(packet, "getPos", "pos");
-        Object state = Nms.call(packet, "getBlockState", "blockState");
+        Object pos = Reflect.call(packet, "getPos", "pos");
+        Object state = Reflect.call(packet, "getBlockState", "blockState");
         if (pos == null || state == null) return packet;
-        long key = Nms.blockKey(pos);
+        long key = Reflect.blockKey(pos);
         view.unsealAround(key);
         if (nms.isStorage(nms.stateId(state))) {
             if (view.isRevealed(key)) return packet;
@@ -190,17 +194,17 @@ final class PacketGuard extends ChannelOutboundHandlerAdapter {
      * other blocks of it one by one.
      */
     private Object sectionUpdate(Object packet) {
-        Object section = Nms.get(packet, "sectionPos");
-        Object positions = Nms.get(packet, "positions");
-        Object states = Nms.get(packet, "states");
+        Object section = Reflect.get(packet, "sectionPos");
+        Object positions = Reflect.get(packet, "positions");
+        Object states = Reflect.get(packet, "states");
         if (section == null || !(positions instanceof short[] ps) || !(states instanceof Object[] ss)) return packet;
-        int sx = Nms.i(section, "getX", "x") << 4, sy = Nms.i(section, "getY", "y") << 4, sz = Nms.i(section, "getZ", "z") << 4;
+        int sx = Reflect.i(section, "getX", "x") << 4, sy = Reflect.i(section, "getY", "y") << 4, sz = Reflect.i(section, "getZ", "z") << 4;
         long[] keys = new long[ps.length];
         boolean[] storage = new boolean[ps.length];
         boolean drop = false;
         for (int i = 0; i < ps.length && i < ss.length; i++) {
             short s = ps[i];
-            keys[i] = Nms.key(sx + ((s >>> 8) & 15), sy + (s & 15), sz + ((s >>> 4) & 15));
+            keys[i] = Reflect.key(sx + ((s >>> 8) & 15), sy + (s & 15), sz + ((s >>> 4) & 15));
             view.unsealAround(keys[i]);
             storage[i] = nms.isStorage(nms.stateId(ss[i]));
             if (storage[i] && !view.isRevealed(keys[i])) drop = true;

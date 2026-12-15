@@ -1,5 +1,10 @@
 package uz.sentinel.ae;
 
+import uz.sentinel.common.chunk.ChunkFilter;
+import uz.sentinel.common.chunk.Raycaster;
+import uz.sentinel.common.chunk.WorldOccluder;
+import uz.sentinel.common.nms.Reflect;
+
 import io.netty.channel.Channel;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,7 +56,7 @@ final class StorageGuard {
     void inject(Player p) {
         ViewState view = views.computeIfAbsent(p.getUniqueId(), ViewState::new);
         refresh(p, view);
-        Object raw = Nms.channel(p);
+        Object raw = Reflect.channel(p);
         if (!(raw instanceof Channel ch)) { failedInjections++; return; }
         PacketGuard guard = new PacketGuard(view, nms, settings, breakers);
         guards.put(p.getUniqueId(), guard);
@@ -70,7 +75,7 @@ final class StorageGuard {
     void remove(Player p) {
         views.remove(p.getUniqueId());
         guards.remove(p.getUniqueId());
-        Object raw = Nms.channel(p);
+        Object raw = Reflect.channel(p);
         if (raw instanceof Channel ch && ch.isOpen()) ch.eventLoop().execute(() -> {
             try { if (ch.pipeline().get(PacketGuard.NAME) != null) ch.pipeline().remove(PacketGuard.NAME); } catch (RuntimeException ignored) { }
         });
@@ -101,7 +106,7 @@ final class StorageGuard {
 
     void chunkUnloaded(Player p, int cx, int cz) {
         ViewState v = views.get(p.getUniqueId());
-        if (v != null) v.dropChunk(Nms.chunkKey(cx, cz));
+        if (v != null) v.dropChunk(Reflect.chunkKey(cx, cz));
     }
 
     /**
@@ -113,7 +118,7 @@ final class StorageGuard {
         if (!settings.storageEsp()) return false;
         ViewState v = views.get(p.getUniqueId());
         if (v == null || v.bypass) return false;
-        long key = Nms.key(b.getX(), b.getY(), b.getZ());
+        long key = Reflect.key(b.getX(), b.getY(), b.getZ());
         if (!v.isHidden(key)) return false;
         if (visible(p, b.getX(), b.getY(), b.getZ())) { sendReal(p, key, true); v.lastSeen.put(key, tick); return false; }
         probes++;
@@ -131,13 +136,13 @@ final class StorageGuard {
         if (!settings.storageEsp() || !settings.storageBlocks().contains(b.getType())) return;
         ViewState v = views.get(placer.getUniqueId());
         if (v == null || v.bypass) return;
-        long key = Nms.key(b.getX(), b.getY(), b.getZ());
+        long key = Reflect.key(b.getX(), b.getY(), b.getZ());
         v.markRevealed(key);
         v.lastSeen.put(key, tick);
     }
 
     void broken(Block b, Player breaker) {
-        long key = Nms.key(b.getX(), b.getY(), b.getZ());
+        long key = Reflect.key(b.getX(), b.getY(), b.getZ());
         breakers.put(key, breaker.getEntityId());
         breakerExpiry.put(key, tick + 3);
     }
@@ -196,7 +201,7 @@ final class StorageGuard {
             for (; done < size; done++) {
                 if (System.nanoTime() > rehideBudget) break;
                 long k = all.get((start + done) % size);
-                int x = Nms.keyX(k), y = Nms.keyY(k), z = Nms.keyZ(k);
+                int x = Reflect.keyX(k), y = Reflect.keyY(k), z = Reflect.keyZ(k);
                 if (visible(p, x, y, z)) { v.lastSeen.put(k, tick); continue; }
                 long seen = v.lastSeen.computeIfAbsent(k, kk -> tick);
                 double dx = x + 0.5 - eye.getX(), dy = y + 0.5 - eye.getY(), dz = z + 0.5 - eye.getZ();
@@ -246,7 +251,7 @@ final class StorageGuard {
     }
 
     private void consider(Player p, ViewState v, long key) {
-        int s = sight(p, Nms.keyX(key), Nms.keyY(key), Nms.keyZ(key));
+        int s = sight(p, Reflect.keyX(key), Reflect.keyY(key), Reflect.keyZ(key));
         if (s > 0) { sendReal(p, key, true); v.lastSeen.put(key, tick); }
         else if (s < 0) { v.seal(key); sealedCount++; }
     }
@@ -254,7 +259,7 @@ final class StorageGuard {
     /** Sends the stand-in block again (air, or stone for full blocks) and marks the block hidden. */
     private void rehideBlock(Player p, ViewState v, long key) {
         World w = p.getWorld();
-        int x = Nms.keyX(key), y = Nms.keyY(key), z = Nms.keyZ(key);
+        int x = Reflect.keyX(key), y = Reflect.keyY(key), z = Reflect.keyZ(key);
         if (!w.isChunkLoaded(x >> 4, z >> 4)) return;
         Block b = w.getBlockAt(x, y, z);
         v.lastSeen.remove(key);
@@ -277,7 +282,7 @@ final class StorageGuard {
         ViewState v = views.get(p.getUniqueId());
         if (v == null) return;
         World w = p.getWorld();
-        int x = Nms.keyX(key), y = Nms.keyY(key), z = Nms.keyZ(key);
+        int x = Reflect.keyX(key), y = Reflect.keyY(key), z = Reflect.keyZ(key);
         if (!w.isChunkLoaded(x >> 4, z >> 4)) return;
         Block b = w.getBlockAt(x, y, z);
         BlockState state = b.getState(false);
