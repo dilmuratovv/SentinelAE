@@ -9,7 +9,7 @@ An anti-ESP plugin by **azicoo** for Paper servers: players and armor stands are
 [![Build](https://github.com/dilmuratovv/SentinelAE/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/dilmuratovv/SentinelAE/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/dilmuratovv/SentinelAE?color=ec4899&label=release)](https://github.com/dilmuratovv/SentinelAE/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Paper](https://img.shields.io/badge/paper-1.21%20%E2%80%93%2026.3-0ea5e9.svg)](#compatibility)
+[![Paper](https://img.shields.io/badge/paper-1.21%20%E2%80%93%2026.4.1-0ea5e9.svg)](#compatibility)
 [![Author](https://img.shields.io/badge/author-azicoo-8b5cf6.svg)](https://github.com/dilmuratovv/SentinelAE)
 
 [Download](https://github.com/dilmuratovv/SentinelAE/releases) · [How it works](#how-it-works) · [Configuration](#configuration) · [Commands](#commands) · [Compatibility](#compatibility)
@@ -22,7 +22,7 @@ An anti-ESP plugin by **azicoo** for Paper servers: players and armor stands are
 
 ESP and wallhack clients draw every player the server sends them. SentinelAE decides, for every pair of players, whether one can see the other, and while they cannot, the server sends **no packet at all** about the hidden player — no spawn, movement, armor or metadata. There is nothing left to cheat with.
 
-**One JAR for every supported Paper version** (1.21 to 26.3). Players can join with any client version through ViaVersion/ViaBackwards; everything happens in the server's entity tracker, before packets are translated.
+**One JAR for every supported Paper version** (1.21 to 26.4.1; Folia and Leaf too). Players can join with any client version through ViaVersion/ViaBackwards; everything happens in the server's entity tracker, before packets are translated.
 
 It is part of the [Sentinel suite](#sentinel-suite).
 
@@ -74,7 +74,7 @@ If the internal names are not found, it falls back to Paper's `hideEntity`/`show
 
 ### Exempt
 
-Spectators, `sentinelae.bypass`, glowing targets, players riding the same vehicle, hologram armor stands (`skip-holograms`), targets closer than 1 block and beyond `max-distance`.
+Spectators, `sentinel.ae.bypass`, glowing targets, players riding the same vehicle, hologram armor stands (`skip-holograms`), targets closer than 1 block and beyond `max-distance`.
 
 ## Installation
 
@@ -106,17 +106,18 @@ Protection is on immediately. `/sae status` shows the mode (`direct tracker` on 
 
 | Command | Purpose | Permission |
 |---|---|---|
-| `/sae status` | Mode, tracked and hidden pairs, check cost (µs), tick time, `lagging` count. | `sentinelae.admin` |
-| `/sae check <viewer> <target>` | The current decision for one pair: rays, distance, whether it is sent. | `sentinelae.admin` |
-| `/sae reload` | Reload `config.yml`; every pair is re-checked next tick. | `sentinelae.admin` |
+| `/sae status` | Mode, tracked and hidden pairs, cache hits, check cost (µs), tick time, `lagging` count. | `sentinel.ae.status` |
+| `/sae check <viewer> <target>` | The current decision for one pair: rays, distance, whether it is sent. | `sentinel.ae.check` |
+| `/sae reload` | Reload `config.yml`; every pair is re-checked next tick. | `sentinel.ae.reload` |
+| `/sae version` · `help` | Version and live numbers, help. | `sentinel.ae.version` · `.help` |
 
-`sentinelae.admin` is op by default. `sentinelae.bypass` lets a player see every entity normally (nobody has it by default; give it to trusted staff only).
+`sentinel.ae.admin` is op by default (the old `sentinelae.admin` still works). `sentinel.ae.bypass` (old: `sentinelae.bypass`) lets a player see every entity normally (nobody has it by default; give it to trusted staff only).
 
 ## Compatibility
 
 | Platform | File | Supported versions | Java |
 |---|---|---|---|
-| **Paper** | `SentinelAE-<version>-paper.jar` | 1.21 – 1.21.11, 26.1.1, 26.1.2, 26.2, 26.3 | 21 on 1.21.x, 25 on 26.x |
+| **Paper** | `SentinelAE-<version>-paper.jar` | 1.21 – 1.21.11, 26.1.1, 26.1.2, 26.2, 26.3, 26.4, 26.4.1 (also Folia, Leaf) | 21 on 1.21.x, 25 on 26.x |
 
 The JAR is compiled against the oldest supported API (Paper 1.21); every class and method it uses was checked to exist on each supported version. Tested on real Paper 1.21, 1.21.4, 1.21.11 and 26.3 servers with ViaVersion/ViaBackwards (27/27 checks each, `direct tracker` mode): zero packets leaked while a hidden player moved, changed armor, got effects, teleported 30 times or ran into walls; a 42-player crowd (1,722 pairs) cost about 1.3 ms per tick.
 
@@ -126,7 +127,7 @@ The JAR is compiled against the oldest supported API (Paper 1.21); every class a
 - Storage blocks within 48 blocks of a player are revealed as soon as one face is in sight; farther ones stay hidden (cosmetic: a chest 60 blocks away in the open shows a moment later).
 - Plain mobs are only protected with the `mobs` group (big farms cost more checks). A cheat that keeps its own record of everything it was ever sent keeps what the player once saw.
 - Player name tags are not visible through walls (unlike vanilla).
-- Folia, other forks and Paper before 1.21 are not supported.
+- Paper before 1.21 is not supported. Folia and Leaf are supported since 3.0.0 (on Folia `tracker-mode` is always `api`).
 
 ## Build from source
 

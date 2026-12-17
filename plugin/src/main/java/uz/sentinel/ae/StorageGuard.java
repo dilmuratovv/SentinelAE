@@ -39,7 +39,7 @@ final class StorageGuard {
     private final Map<UUID, PacketGuard> guards = new ConcurrentHashMap<>();
     /** Block key -> entity id of who broke it, for two ticks (to drop a concealed breaker's break effects). */
     final Map<Long, Integer> breakers = new ConcurrentHashMap<>();
-    private final Map<Long, Long> breakerExpiry = new HashMap<>();
+    private final Map<Long, Long> breakerExpiry = new ConcurrentHashMap<>();
     private long tick;
     private long reveals, rehides, probes, injected, failedInjections, rays, sealedCount;
 
@@ -95,7 +95,7 @@ final class StorageGuard {
     private void refresh(Player p, ViewState v) {
         World w = p.getWorld();
         if (!w.getUID().equals(v.world)) { v.clear(); v.world = w.getUID(); v.minY = w.getMinHeight(); }
-        v.bypass = p.getGameMode() == GameMode.SPECTATOR || p.hasPermission("sentinelae.bypass");
+        v.bypass = p.getGameMode() == GameMode.SPECTATOR || p.hasPermission("sentinel.ae.bypass");
     }
 
     /** The client is about to get every chunk again (world change, respawn): forget what it had. */
@@ -155,7 +155,18 @@ final class StorageGuard {
 
     // ------------------------------------------------------------------ main tick
 
+    /** Paper: every player in one pass on the main thread. */
     void tick(long now) {
+        tickGlobal(now);
+        long budget = System.nanoTime() + settings.storageMicrosPerTick() * 1000L;
+        // the budget is shared: start from a different player every tick so the same ones do not always use it up
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        int n = online.size(), first = n == 0 ? 0 : (int) (now % n);
+        for (int i = 0; i < n; i++) tickPlayer(online.get((first + i) % n), now, budget);
+    }
+
+    /** Expires the breaker marks; Folia calls it from the global region, then {@link #tickPlayer} per player. */
+    void tickGlobal(long now) {
         tick = now;
         if (!breakerExpiry.isEmpty()) {
             for (Iterator<Map.Entry<Long, Long>> it = breakerExpiry.entrySet().iterator(); it.hasNext(); ) {
@@ -163,20 +174,19 @@ final class StorageGuard {
                 if (e.getValue() <= now) { breakers.remove(e.getKey()); it.remove(); }
             }
         }
+    }
+
+    /** One player's storage blocks, on the thread that owns the player, until {@code budget} (System.nanoTime). */
+    void tickPlayer(Player p, long now, long budget) {
         Settings s = settings;
-        long budget = System.nanoTime() + s.storageMicrosPerTick() * 1000L;
-        // the budget is shared: start from a different player every tick so the same ones do not always use it up
-        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
-        int n = online.size(), first = n == 0 ? 0 : (int) (now % n);
-        for (int i = 0; i < n; i++) {
-            Player p = online.get((first + i) % n);
+        {
             ViewState v = views.get(p.getUniqueId());
-            if (v == null) continue;
+            if (v == null) return;
             if ((now + p.getEntityId()) % 20 == 0) refresh(p, v);
             for (long[] keys; (keys = v.resend.poll()) != null; ) for (long k : keys) sendReal(p, k, false);
             if (!s.storageEsp() || v.bypass) {
                 if (!v.hidden.isEmpty()) revealAll(p, v);
-                continue;
+                return;
             }
             // new chunks and new storage blocks first: the player may be looking right at them
             for (long[] keys; (keys = v.fresh.poll()) != null; ) for (long k : keys) if (v.isHidden(k)) consider(p, v, k);

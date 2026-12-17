@@ -2,17 +2,44 @@ name: SentinelAE
 version: '${project.version}'
 api-version: '1.21'
 main: uz.sentinel.ae.SentinelAE
-description: Anti-ESP for Paper (line-of-sight entity concealment)
+description: Anti-ESP for Paper and Folia (line-of-sight entity concealment)
 authors: [azicoo]
 website: https://github.com/dilmuratovv/SentinelAE
+folia-supported: true
 commands:
   sae:
     description: SentinelAE status and administration
-    usage: /sae <status|reload|check <viewer> <subject>>
-    permission: sentinelae.admin
+    aliases: [sentinelae]
+    usage: /sae <help|version|reload|status|check <viewer> <subject>>
 permissions:
-  sentinelae.admin:
+  sentinel.ae.admin:
+    description: Every AE permission except bypass
     default: op
-  sentinelae.bypass:
+    children:
+      sentinel.ae.help: true
+      sentinel.ae.version: true
+      sentinel.ae.reload: true
+      sentinel.ae.status: true
+      sentinel.ae.check: true
+  sentinel.ae.help:
+    default: op
+  sentinel.ae.version:
+    default: op
+  sentinel.ae.reload:
+    default: op
+  sentinel.ae.status:
+    default: op
+  sentinel.ae.check:
+    default: op
+  sentinel.ae.bypass:
     description: Sees every entity normally (give to trusted staff only)
     default: false
+  # Old names (before 3.0.0) keep working: each grants the new permission.
+  sentinelae.admin:
+    default: op
+    children:
+      sentinel.ae.admin: true
+  sentinelae.bypass:
+    default: false
+    children:
+      sentinel.ae.bypass: true

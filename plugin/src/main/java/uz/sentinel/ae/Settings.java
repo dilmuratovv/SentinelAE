@@ -46,7 +46,7 @@ public record Settings(Set<EntityType> types, double maxDistance, int lookaheadT
                 (int) clamp(c.getInt("max-ping-lookahead-ticks", 6), 0, 20),
                 clamp(c.getDouble("box-margin", 0.25), 0, 1.5),
                 (int) clamp(c.getInt("pairs-per-tick", 768), 16, 20000),
-                (long) clamp(c.getInt("max-micros-per-tick", 2500), 200, 20000) * 1000L,
+                (long) clamp(c.getInt("max-micros-per-tick", 1500), 200, 20000) * 1000L,
                 clamp(c.getDouble("secondary-share", 0.4), 0.05, 0.95),
                 (int) clamp(c.getInt("fail-open-ticks", 4), 1, 40),
                 (int) clamp(c.getInt("conceal-after-checks", 2), 1, 10),
@@ -58,7 +58,7 @@ public record Settings(Set<EntityType> types, double maxDistance, int lookaheadT
                 storageBlocks,
                 clamp(c.getDouble("storage-esp.reveal-distance", 48), 8, 128),
                 (int) clamp(c.getInt("storage-esp.check-ticks", 3), 1, 40),
-                (int) clamp(c.getInt("storage-esp.max-micros-per-tick", 1500), 100, 20000),
+                (int) clamp(c.getInt("storage-esp.max-micros-per-tick", 800), 100, 20000),
                 (int) clamp(c.getInt("storage-esp.rehide-after-ticks", 200), 0, 72000),
                 c.getBoolean("hide-sounds", true));
     }

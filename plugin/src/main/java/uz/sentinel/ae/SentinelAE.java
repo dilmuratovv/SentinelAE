@@ -1,15 +1,14 @@
 package uz.sentinel.ae;
 
+import uz.sentinel.common.Msg;
+import uz.sentinel.common.Sched;
+import uz.sentinel.common.SentinelCommand;
 import uz.sentinel.common.chunk.ChunkFilter;
-import uz.sentinel.common.config.ConfigUpdate;
+import uz.sentinel.common.config.ConfigMigration;
 
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import io.papermc.paper.event.player.PlayerTrackEntityEvent;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
 import org.bukkit.Bukkit;
-import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -23,31 +22,34 @@ import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 
 /** Anti-ESP: protected entities are only sent to a player while that player could actually see them. */
 public final class SentinelAE extends JavaPlugin implements Listener {
     private VisibilityEngine engine;
     private StorageGuard guard;
     private final java.util.Set<java.util.UUID> exported = new java.util.HashSet<>();
-    private BukkitTask task;
-    private long ticks;
-    private boolean released;
+    private final java.util.Map<java.util.UUID, Sched.Task> viewerTasks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Msg msg = new Msg("SentinelAE");
+    private volatile long ticks;
+    private volatile boolean released;
 
     @Override public void onEnable() {
-        saveDefaultConfig();
-        ConfigUpdate.run(this, java.util.Set.of());
+        // 2.x: debug was the last key; it is the same key in 3.0.0, only the header and messages are new
+        ConfigMigration.run(this, java.util.Map.of(), java.util.Set.of(),
+                java.util.Map.of("max-micros-per-tick", 2500, "storage-esp.max-micros-per-tick", 1500));
         ChunkFilter.expect(getServer().getMinecraftVersion());
         PacketGuard.warn = getLogger()::warning;
         Settings settings = load();
-        TrackerAccess access = settings.apiOnly() || getServer().getWorlds().isEmpty() ? null
+        // Folia keeps trackers per region, not in the map TrackerAccess reads: the public hide/show API is used there.
+        TrackerAccess access = settings.apiOnly() || Sched.folia() || getServer().getWorlds().isEmpty() ? null
                 : TrackerAccess.create(getServer().getWorlds().get(0), craftPlayerClass(), getLogger()::warning);
-        if (settings.apiOnly()) getLogger().info("tracker-mode: api (hidden players leave the tab list while concealed).");
+        if (settings.apiOnly() || Sched.folia()) getLogger().info("tracker-mode: api (hidden players leave the tab list while concealed).");
         engine = new VisibilityEngine(this, settings, access);
         released = false;
         getServer().getPluginManager().registerEvents(this, this);
-        // The plugin may start while players are online and entities are already being sent to them.
-        for (Player viewer : getServer().getOnlinePlayers()) {
+        // The plugin may start while players are online and entities are already being sent to them (Paper only:
+        // Folia cannot reload plugins).
+        if (!Sched.folia()) for (Player viewer : getServer().getOnlinePlayers()) {
             for (Entity entity : viewer.getWorld().getEntities()) {
                 if (entity.getTrackedBy().contains(viewer)) engine.adopt(viewer, entity);
             }
@@ -61,8 +63,41 @@ public final class SentinelAE extends JavaPlugin implements Listener {
                         + ", sounds and particles of concealed subjects " + (settings.hideSounds() ? "hidden" : "kept") + ".");
             }
         }
-        task = getServer().getScheduler().runTaskTimer(this, this::tick, 1, 1);
-        getLogger().info("SentinelAE " + getPluginMeta().getVersion() + " enabled.");
+        if (Sched.folia()) {
+            Sched.globalTimer(this, () -> { ticks++; StorageGuard g = guard; if (g != null) g.tickGlobal(ticks); }, 1, 1);
+            for (Player p : getServer().getOnlinePlayers()) startViewer(p);
+        } else {
+            Sched.globalTimer(this, this::tick, 1, 1);
+        }
+        SentinelCommand cmd = new SentinelCommand(this, "ae", msg, this::reload, () -> java.util.Map.of(
+                "Holat", engine == null ? "o'chiq" : engine.direct() ? "tracker (to'g'ridan)" : "hide/show API",
+                "Storage ESP", guard == null ? "o'chiq" : "yoqilgan"))
+                .sub("status", "status", "status", "himoya holati va statistika", (s, l, a) -> msg.send(s, "&7" + getProtectionStatus()))
+                .sub("check", "check", "check <ko'ruvchi> <subyekt>", "bitta juftlik uchun qaror", this::check,
+                        (s, a) -> a.length <= 2 ? SentinelCommand.players(s, a[a.length - 1]) : java.util.List.of());
+        cmd.register("sae");
+        getLogger().info("SentinelAE " + getPluginMeta().getVersion() + " enabled on " + Sched.serverName() + ".");
+    }
+
+    /** Folia: each viewer is checked on its own region thread, with an equal share of the per-tick budget. */
+    private void startViewer(Player p) {
+        Sched.Task old = viewerTasks.put(p.getUniqueId(), Sched.entityTimer(this, p, () -> tickViewer(p), 1, 1));
+        if (old != null) old.cancel();
+    }
+
+    private void tickViewer(Player p) {
+        if (released || engine == null) return;
+        int n = Math.max(1, getServer().getOnlinePlayers().size());
+        Settings s = engineSettings;
+        engine.tickViewer(p, ticks, Math.max(50_000L, s.maxNanosPerTick() / n));
+        StorageGuard g = guard;
+        if (g == null) return;
+        if (engine.settingsHideSounds()) {
+            boolean[] any = {false};
+            engine.exportConcealed(p.getUniqueId(), data -> { any[0] = true; g.concealed(p.getUniqueId(), (int[]) data[0], (double[]) data[1]); });
+            if (!any[0]) g.concealed(p.getUniqueId(), new int[0], new double[0]);
+        }
+        g.tickPlayer(p, ticks, System.nanoTime() + Math.max(30_000L, s.storageMicrosPerTick() * 1000L / n));
     }
 
     private void tick() {
@@ -88,9 +123,20 @@ public final class SentinelAE extends JavaPlugin implements Listener {
         }
     }
 
+    private volatile Settings engineSettings;
+
     private Settings load() {
         reloadConfig();
-        return Settings.from(getConfig(), getLogger()::warning);
+        msg.load(getConfig().getConfigurationSection("messages"));
+        Settings s = Settings.from(getConfig(), getLogger()::warning);
+        engineSettings = s;
+        return s;
+    }
+
+    private void reload() {
+        Settings fresh = load();
+        engine.apply(fresh);
+        if (guard != null) guard.apply(fresh);
     }
 
     // ------------------------------------------------------------------ events
@@ -104,13 +150,18 @@ public final class SentinelAE extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void quit(PlayerQuitEvent event) {
+        Sched.Task t = viewerTasks.remove(event.getPlayer().getUniqueId());
+        if (t != null) t.cancel();
         engine.forget(event.getPlayer());
         if (guard != null) guard.remove(event.getPlayer());
     }
 
     /** LOWEST: the guard must be in the connection before the first chunk goes out. */
     @EventHandler(priority = EventPriority.LOWEST)
-    public void join(org.bukkit.event.player.PlayerJoinEvent event) { if (guard != null) guard.inject(event.getPlayer()); }
+    public void join(org.bukkit.event.player.PlayerJoinEvent event) {
+        if (guard != null) guard.inject(event.getPlayer());
+        if (Sched.folia()) startViewer(event.getPlayer());
+    }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void chunkUnload(io.papermc.paper.event.packet.PlayerChunkUnloadEvent event) {
@@ -118,10 +169,44 @@ public final class SentinelAE extends JavaPlugin implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void blockBreak(org.bukkit.event.block.BlockBreakEvent event) { if (guard != null) guard.broken(event.getBlock(), event.getPlayer()); }
+    public void blockBreak(org.bukkit.event.block.BlockBreakEvent event) {
+        VisibilityEngine.blocksChanged();
+        if (guard != null) guard.broken(event.getBlock(), event.getPlayer());
+    }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void blockPlace(org.bukkit.event.block.BlockPlaceEvent event) { if (guard != null) guard.placed(event.getBlockPlaced(), event.getPlayer()); }
+    public void blockPlace(org.bukkit.event.block.BlockPlaceEvent event) {
+        VisibilityEngine.blocksChanged();
+        if (guard != null) guard.placed(event.getBlockPlaced(), event.getPlayer());
+    }
+
+    // Other block changes only invalidate cached line-of-sight results (a full check runs at least once a second).
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void explode(org.bukkit.event.entity.EntityExplodeEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void blockExplode(org.bukkit.event.block.BlockExplodeEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void pistonOut(org.bukkit.event.block.BlockPistonExtendEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void pistonIn(org.bukkit.event.block.BlockPistonRetractEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void burn(org.bukkit.event.block.BlockBurnEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void fade(org.bukkit.event.block.BlockFadeEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void form(org.bukkit.event.block.BlockFormEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void entityBlock(org.bukkit.event.entity.EntityChangeBlockEvent event) { VisibilityEngine.blocksChanged(); }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void grow(org.bukkit.event.world.StructureGrowEvent event) { VisibilityEngine.blocksChanged(); }
 
     /** Clicks on a hidden storage block that is not in sight are probes: refused (see StorageGuard#refuseProbe). */
     @EventHandler(priority = EventPriority.LOWEST)
@@ -176,7 +261,7 @@ public final class SentinelAE extends JavaPlugin implements Listener {
     public void gameMode(PlayerGameModeChangeEvent event) { later(event.getPlayer()); }
 
     private void later(Entity entity) {
-        Bukkit.getScheduler().runTask(this, () -> { if (engine != null) engine.touch(entity); });
+        Sched.entity(this, entity, () -> { if (engine != null) engine.touch(entity); });
     }
 
     /** Fired while this plugin is still enabled, so concealed entities can be handed back to the tracker. */
@@ -193,8 +278,10 @@ public final class SentinelAE extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable() {
-        if (task != null) task.cancel();
         release();
+        viewerTasks.values().forEach(Sched.Task::cancel);
+        viewerTasks.clear();
+        Sched.cancelAll(this);
     }
 
     // ------------------------------------------------------------------ commands
@@ -204,37 +291,15 @@ public final class SentinelAE extends JavaPlugin implements Listener {
         return engine == null ? "disabled" : engine.status() + (guard == null ? "" : "; " + guard.status());
     }
 
-    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        String sub = args.length == 0 ? "status" : args[0].toLowerCase(Locale.ROOT);
-        switch (sub) {
-            case "status" -> sender.sendMessage(getProtectionStatus());
-            case "reload" -> {
-                Settings fresh = load();
-                engine.apply(fresh);
-                if (guard != null) guard.apply(fresh);
-                sender.sendMessage("SentinelAE configuration reloaded; every pair is re-checked on the next tick.");
-            }
-            case "check" -> {
-                if (args.length != 3) { sender.sendMessage("Usage: /" + label + " check <viewer> <subject>"); return true; }
-                Player viewer = Bukkit.getPlayerExact(args[1]);
-                Entity subject = Bukkit.getPlayerExact(args[2]);
-                if (subject == null && viewer != null) {
-                    for (Entity e : viewer.getWorld().getEntities()) if (e.getUniqueId().toString().equals(args[2])) subject = e;
-                }
-                if (viewer == null || subject == null) { sender.sendMessage("Viewer or subject not found."); return true; }
-                sender.sendMessage(engine.explain(viewer, subject));
-            }
-            default -> { return false; }
-        }
-        return true;
-    }
-
-    @Override public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) {
-            List<String> out = new ArrayList<>();
-            for (String s : List.of("status", "reload", "check")) if (s.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(s);
-            return out;
-        }
-        return null;
+    private void check(CommandSender sender, String label, String[] args) {
+        if (args.length != 2) { msg.key(sender, "usage", "label", label, "usage", "check <ko'ruvchi> <subyekt>"); return; }
+        Player viewer = Bukkit.getPlayerExact(args[0]);
+        if (viewer == null) { msg.key(sender, "player-not-found"); return; }
+        Sched.onEntity(this, viewer, () -> {
+            Entity subject = Bukkit.getPlayerExact(args[1]);
+            if (subject == null) for (Entity e : viewer.getWorld().getEntities()) if (e.getUniqueId().toString().equals(args[1])) subject = e;
+            if (subject == null) { msg.key(sender, "player-not-found"); return; }
+            msg.send(sender, "&7" + engine.explain(viewer, subject));
+        });
     }
 }
