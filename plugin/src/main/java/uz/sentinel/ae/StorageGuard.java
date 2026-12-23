@@ -47,7 +47,31 @@ final class StorageGuard {
         this.plugin = plugin; this.nms = nms; this.settings = settings; this.occluding = occluding;
     }
 
-    void apply(Settings s) { settings = s; for (PacketGuard g : guards.values()) g.apply(s); }
+    /** /sae reload. Blocks taken off the list are shown at once; new ones are hidden in every chunk sent from now on. */
+    void apply(Settings s) {
+        boolean blocks = !s.storageBlocks().equals(settings.storageBlocks());
+        if (blocks) {
+            try { nms.storage(s.storageBlocks()); }
+            catch (ReflectiveOperationException | RuntimeException e) {
+                plugin.getLogger().warning("storage-esp.blocks could not be applied, a restart is needed: " + e);
+            }
+        }
+        settings = s;
+        for (PacketGuard g : guards.values()) g.apply(s);
+        if (blocks) for (Player p : Bukkit.getOnlinePlayers()) uz.sentinel.common.Sched.onEntity(plugin, p, () -> showUnlisted(p));
+    }
+
+    private void showUnlisted(Player p) {
+        ViewState v = views.get(p.getUniqueId());
+        if (v == null) return;
+        List<Long> all = new ArrayList<>();
+        for (Set<Long> set : v.hidden.values()) all.addAll(set);
+        World w = p.getWorld();
+        for (long k : all) {
+            int x = Reflect.keyX(k), y = Reflect.keyY(k), z = Reflect.keyZ(k);
+            if (w.isChunkLoaded(x >> 4, z >> 4) && !settings.storageBlocks().contains(w.getType(x, y, z))) sendReal(p, k, false);
+        }
+    }
 
     ViewState view(Player p) { return views.get(p.getUniqueId()); }
 
@@ -120,7 +144,7 @@ final class StorageGuard {
         if (v == null || v.bypass) return false;
         long key = Reflect.key(b.getX(), b.getY(), b.getZ());
         if (!v.isHidden(key)) return false;
-        if (visible(p, b.getX(), b.getY(), b.getZ())) { sendReal(p, key, true); v.lastSeen.put(key, tick); return false; }
+        if (visible(p, b.getX(), b.getY(), b.getZ())) { show(p, v, key); return false; }
         probes++;
         if (settings.debug()) plugin.getLogger().info("[debug] storage probe refused " + b.getType() + " " + b.getX() + ","
                 + b.getY() + "," + b.getZ() + " by " + p.getName());
@@ -262,8 +286,13 @@ final class StorageGuard {
 
     private void consider(Player p, ViewState v, long key) {
         int s = sight(p, Reflect.keyX(key), Reflect.keyY(key), Reflect.keyZ(key));
-        if (s > 0) { sendReal(p, key, true); v.lastSeen.put(key, tick); }
+        if (s > 0) show(p, v, key);
         else if (s < 0) { v.seal(key); sealedCount++; }
+    }
+
+    private void show(Player p, ViewState v, long key) {
+        sendReal(p, key, true);
+        if (v.isRevealed(key)) v.lastSeen.put(key, tick);
     }
 
     /** Sends the stand-in block again (air, or stone for full blocks) and marks the block hidden. */

@@ -20,8 +20,10 @@ final class Nms {
     private final Method blockGetId;        // static int Block.getId(BlockState)
     private final Object airState;
     private final int airId;
-    private final BitSet storageIds = new BitSet();
-    private final BitSet fullBlockIds = new BitSet();
+    /** State ids of the storage blocks, and which of them are full blocks; replaced as a whole on a config reload. */
+    private record Storage(BitSet ids, BitSet full) {}
+    private volatile Storage storage = new Storage(new BitSet(), new BitSet());
+    private Method getBlock, definition;    // Material -> Block, Block -> StateDefinition
     private int stoneId;
     private final Constructor<?> bundleCtor;
 
@@ -44,20 +46,10 @@ final class Nms {
             int airId = (int) getId.invoke(null, air);
             Class<?> bundle = Class.forName("net.minecraft.network.protocol.game.ClientboundBundlePacket", false, cl);
             Nms nms = new Nms(getId, air, airId, bundle.getConstructor(Iterable.class));
-            Method definition = blockClass.getMethod("getStateDefinition");
+            nms.getBlock = getBlock;
+            nms.definition = blockClass.getMethod("getStateDefinition");
             nms.stoneId = (int) getId.invoke(null, blockClass.getMethod("defaultBlockState").invoke(getBlock.invoke(null, Material.STONE)));
-            for (Material m : storage) {
-                Object block = getBlock.invoke(null, m);
-                if (block == null || block == airBlock) continue;
-                Object def = definition.invoke(block);
-                List<?> states = (List<?>) def.getClass().getMethod("getPossibleStates").invoke(def);
-                boolean full = m.isOccluding();
-                for (Object s : states) {
-                    int id = (int) getId.invoke(null, s);
-                    nms.storageIds.set(id);
-                    if (full) nms.fullBlockIds.set(id);
-                }
-            }
+            nms.storage(storage);
             return nms;
         } catch (Throwable t) {
             warn.accept("Storage ESP protection is off: server internals not found (" + t + ").");
@@ -65,13 +57,33 @@ final class Nms {
         }
     }
 
+    /** Sets which blocks are hidden (start and /sae reload); the network threads see the new set at once. */
+    void storage(Collection<Material> blocks) throws ReflectiveOperationException {
+        BitSet ids = new BitSet(), full = new BitSet();
+        for (Material m : blocks) {
+            if (m.isAir()) continue;
+            Object block = getBlock.invoke(null, m);
+            if (block == null) continue;
+            Object def = definition.invoke(block);
+            for (Object s : (List<?>) def.getClass().getMethod("getPossibleStates").invoke(def)) {
+                int id = (int) blockGetId.invoke(null, s);
+                ids.set(id);
+                if (m.isOccluding()) full.set(id);
+            }
+        }
+        storage = new Storage(ids, full);
+    }
+
     int airId() { return airId; }
     Object airState() { return airState; }
-    boolean isStorage(int id) { return id >= 0 && storageIds.get(id); }
+    boolean isStorage(int id) { return id >= 0 && storage.ids().get(id); }
 
     /** What a hidden storage state is sent as: stone for full blocks (no hole in a wall), air otherwise; -1 keeps it. */
-    int replacement(int id) { return !isStorage(id) ? -1 : fullBlockIds.get(id) ? stoneId : airId; }
-    int storageStates() { return storageIds.cardinality(); }
+    int replacement(int id) {
+        Storage s = storage;
+        return id < 0 || !s.ids().get(id) ? -1 : s.full().get(id) ? stoneId : airId;
+    }
+    int storageStates() { return storage.ids().cardinality(); }
 
     int stateId(Object blockState) {
         try { return (int) blockGetId.invoke(null, blockState); } catch (ReflectiveOperationException e) { return -1; }

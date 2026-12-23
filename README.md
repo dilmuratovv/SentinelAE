@@ -85,7 +85,7 @@ Protection is on immediately. `/sae status` shows the mode (`direct tracker` on 
 
 ## Configuration
 
-`plugins/SentinelAE/config.yml`, reload with `/sae reload` (only `tracker-mode` needs a restart).
+`plugins/SentinelAE/config.yml`, reload with `/sae reload` (only `tracker-mode` needs a restart). A block added to `storage-esp.blocks`, or turning `storage-esp` on, applies to chunks sent after the reload: players see the effect when they relog or come back to the area.
 
 | Key | Default | Purpose |
 |---|---|---|

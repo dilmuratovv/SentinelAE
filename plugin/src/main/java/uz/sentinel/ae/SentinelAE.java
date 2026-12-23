@@ -26,7 +26,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Anti-ESP: protected entities are only sent to a player while that player could actually see them. */
 public final class SentinelAE extends JavaPlugin implements Listener {
     private VisibilityEngine engine;
-    private StorageGuard guard;
+    private volatile StorageGuard guard;
     private final java.util.Set<java.util.UUID> exported = new java.util.HashSet<>();
     private final java.util.Map<java.util.UUID, Sched.Task> viewerTasks = new java.util.concurrent.ConcurrentHashMap<>();
     private final Msg msg = new Msg("SentinelAE");
@@ -54,29 +54,38 @@ public final class SentinelAE extends JavaPlugin implements Listener {
                 if (entity.getTrackedBy().contains(viewer)) engine.adopt(viewer, entity);
             }
         }
-        if (settings.storageEsp() || settings.hideSounds()) {
-            Nms nms = Nms.create(settings.storageBlocks(), getLogger()::warning);
-            if (nms != null) {
-                guard = new StorageGuard(this, nms, settings, engine::occluding);
-                for (Player p : getServer().getOnlinePlayers()) guard.inject(p);
-                getLogger().info("Packet guard on: storage ESP " + (settings.storageEsp() ? "hidden (" + nms.storageStates() + " block states)" : "off")
-                        + ", sounds and particles of concealed subjects " + (settings.hideSounds() ? "hidden" : "kept") + ".");
-            }
-        }
+        startGuard(settings);
         if (Sched.folia()) {
             Sched.globalTimer(this, () -> { ticks++; StorageGuard g = guard; if (g != null) g.tickGlobal(ticks); }, 1, 1);
             for (Player p : getServer().getOnlinePlayers()) startViewer(p);
         } else {
             Sched.globalTimer(this, this::tick, 1, 1);
         }
-        SentinelCommand cmd = new SentinelCommand(this, "ae", msg, this::reload, () -> java.util.Map.of(
-                "Holat", engine == null ? "o'chiq" : engine.direct() ? "tracker (to'g'ridan)" : "hide/show API",
-                "Storage ESP", guard == null ? "o'chiq" : "yoqilgan"))
+        SentinelCommand cmd = new SentinelCommand(this, "ae", msg, this::reload, this::stats)
                 .sub("status", "status", "status", "himoya holati va statistika", (s, l, a) -> msg.send(s, "&7" + getProtectionStatus()))
                 .sub("check", "check", "check <ko'ruvchi> <subyekt>", "bitta juftlik uchun qaror", this::check,
                         (s, a) -> a.length <= 2 ? SentinelCommand.players(s, a[a.length - 1]) : java.util.List.of());
         cmd.register("sae");
         getLogger().info("SentinelAE " + getPluginMeta().getVersion() + " enabled on " + Sched.serverName() + ".");
+    }
+
+    /** Starts the packet guard when the settings need one (on enable, or on a reload that turns the first of them on). */
+    private void startGuard(Settings settings) {
+        if (!settings.storageEsp() && !settings.hideSounds()) return;
+        Nms nms = Nms.create(settings.storageBlocks(), getLogger()::warning);
+        if (nms == null) return;
+        StorageGuard g = new StorageGuard(this, nms, settings, engine::occluding);
+        guard = g;
+        for (Player p : getServer().getOnlinePlayers()) Sched.onEntity(this, p, () -> g.inject(p));
+        getLogger().info("Packet guard on: storage ESP " + (settings.storageEsp() ? "hidden (" + nms.storageStates() + " block states)" : "off")
+                + ", sounds and particles of concealed subjects " + (settings.hideSounds() ? "hidden" : "kept") + ".");
+    }
+
+    private java.util.Map<String, Object> stats() {
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("Holat", engine == null ? "o'chiq" : engine.direct() ? "tracker (to'g'ridan)" : "hide/show API");
+        out.put("Storage ESP", guard == null || !engineSettings.storageEsp() ? "o'chiq" : "yoqilgan");
+        return out;
     }
 
     /** Folia: each viewer is checked on its own region thread, with an equal share of the per-tick budget. */
@@ -136,7 +145,7 @@ public final class SentinelAE extends JavaPlugin implements Listener {
     private void reload() {
         Settings fresh = load();
         engine.apply(fresh);
-        if (guard != null) guard.apply(fresh);
+        if (guard != null) guard.apply(fresh); else startGuard(fresh);
     }
 
     // ------------------------------------------------------------------ events
